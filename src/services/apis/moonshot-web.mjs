@@ -1,6 +1,6 @@
 import { pushRecord, setAbortController } from './shared.mjs'
 import { setUserConfig } from '../../config/index.mjs'
-import { fetchSSE } from '../../utils/fetch-sse'
+import { fetchSSE } from '../../utils/fetch-sse.mjs'
 import { isEmpty } from 'lodash-es'
 import { getModelValue } from '../../utils/model-name-convert.mjs'
 
@@ -118,7 +118,7 @@ export class MoonshotWeb {
     }
     if (!this.proxy) {
       this.proxy = ({ endpoint, options }) => ({
-        endpoint: 'https://kimi.moonshot.cn' + endpoint,
+        endpoint: 'https://www.kimi.com' + endpoint,
         options,
       })
     }
@@ -134,14 +134,15 @@ export class MoonshotWeb {
    * @async
    * @returns {Promise<void>} Void
    */
-  async init() {
+  async init(signal) {
     const response = this.request('/api/user', {
       headers: {
         accept: '*/*',
         Authorization: `Bearer ${this.accessToken}`,
-        Origin: 'https://kimi.moonshot.cn',
+        Origin: 'https://www.kimi.com',
       },
       method: 'GET',
+      signal,
     })
     if ((await response).status === 200) {
       this.ready = true
@@ -150,9 +151,10 @@ export class MoonshotWeb {
         headers: {
           accept: '*/*',
           Authorization: `Bearer ${this.refreshToken}`,
-          Origin: 'https://kimi.moonshot.cn',
+          Origin: 'https://www.kimi.com',
         },
         method: 'GET',
+        signal,
       })
         .then((r) => r.json())
         .catch(errorHandle('get kimi.moonshoot.cn access_token'))
@@ -187,7 +189,7 @@ export class MoonshotWeb {
         accept: '*/*',
         'content-type': 'application/json',
         Authorization: `Bearer ${this.accessToken}`,
-        Origin: 'https://kimi.moonshot.cn',
+        Origin: 'https://www.kimi.com',
       },
       method: 'POST',
       signal: params.signal,
@@ -317,7 +319,7 @@ export class Conversation {
     }
     if (!this.moonshot.refreshToken) {
       throw new Error(
-        'moonshot token required, please login at https://kimi.moonshot.cn first, and then click the retry button',
+        'moonshot token required, please login at https://kimi.com first, and then click the retry button',
       )
     }
     if (!this.conversationId) {
@@ -368,7 +370,7 @@ export class Conversation {
     {
       // eslint-disable-next-line no-unused-vars
       retry = false,
-      model = 'default',
+      model = 'k2',
       done = () => {},
       progress = () => {},
       // eslint-disable-next-line no-unused-vars
@@ -376,18 +378,23 @@ export class Conversation {
       signal = null,
     } = {},
   ) {
-    if (model === 'default') {
-      model = this.moonshot.defaultModel()
-    }
     // {"messages":[{"role":"user","content":"hello"}],"refs":[],"use_search":true}
-    const body = { messages: [{ role: 'user', content: message }], refs: [], use_search: true }
+    const body = {
+      kimiplus_id: 'kimi',
+      messages: [{ role: 'user', content: message }],
+      model,
+      refs: [],
+      use_search: true,
+      use_deep_research: false,
+      use_semantic_memory: false,
+    }
     let resolve, reject
     let returnPromise = new Promise((r, j) => {
       resolve = r
       reject = j
     })
     let fullResponse = ''
-    await fetchSSE(`https://kimi.moonshot.cn/api/chat/${this.conversationId}/completion/stream`, {
+    await fetchSSE(`https://www.kimi.com/api/chat/${this.conversationId}/completion/stream`, {
       method: 'POST',
       headers: {
         accept: '*/*',
@@ -421,7 +428,11 @@ export class Conversation {
         }
       },
       async onStart() {},
-      async onEnd() {
+      async onEnd(aborted = false) {
+        if (aborted) {
+          reject(new DOMException('Aborted', 'AbortError'))
+          return
+        }
         resolve({
           completion: fullResponse,
         })
@@ -450,7 +461,7 @@ export class Conversation {
       headers: {
         accept: '*/*',
         Authorization: `Bearer ${this.moonshot.accessToken}`,
-        Origin: 'https://kimi.moonshot.cn',
+        Origin: 'https://www.kimi.com',
       },
       method: 'DELETE',
     }).catch(errorHandle('Delete conversation ' + this.conversationId))
@@ -574,9 +585,20 @@ export class Message {
  * @param {UserConfig} config
  */
 export async function generateAnswersWithMoonshotWebApi(port, question, session, config) {
-  const bot = new MoonshotWeb({ config })
-  await bot.init()
   const { controller, cleanController } = setAbortController(port)
+  let bot
+  try {
+    bot = new MoonshotWeb({ config })
+    await bot.init(controller.signal)
+  } catch (error) {
+    cleanController()
+    if (controller.signal.aborted) return
+    throw error
+  }
+  if (controller.signal.aborted) {
+    cleanController()
+    return
+  }
   const model = getModelValue(session)
 
   let answer = ''

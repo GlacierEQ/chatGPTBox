@@ -1,7 +1,7 @@
-import { getCoreContentText } from '../../utils/get-core-content-text'
+import { getCoreContentText } from '../../utils/get-core-content-text.mjs'
 import Browser from 'webextension-polyfill'
 import { getUserConfig } from '../../config/index.mjs'
-import { openUrl } from '../../utils/open-url'
+import { openUrl } from '../../utils/open-url.mjs'
 
 export const config = {
   newChat: {
@@ -59,26 +59,48 @@ export const config = {
   },
   openSidePanel: {
     label: 'Open Side Panel',
-    action: async (fromBackground, tab) => {
+    action: (fromBackground, tab) => {
       console.debug('action is from background', fromBackground)
       if (fromBackground) {
         // eslint-disable-next-line no-undef
-        chrome.sidePanel.open({ windowId: tab.windowId, tabId: tab.id })
-      } else {
-        // side panel is not supported
+        if (typeof chrome === 'undefined' || !chrome.sidePanel?.open) {
+          // sidePanel API is not available in this browser (e.g. Firefox)
+          return Promise.reject(new Error('chrome.sidePanel API is not available'))
+        }
+        // contextMenus.onClicked / commands.onCommand document `tab` as
+        // optional, and even when present the tab may not have an id or
+        // windowId (e.g. clicks outside a normal browser tab). Guard here so
+        // callers do not have to wrap every invocation in try/catch just to
+        // avoid a TypeError from dereferencing tab.windowId / tab.id.
+        if (!tab || tab.windowId == null || tab.id == null) {
+          return Promise.reject(
+            new Error('chrome.sidePanel.open requires a tab with windowId and id'),
+          )
+        }
+        // eslint-disable-next-line no-undef
+        return chrome.sidePanel.open({ windowId: tab.windowId, tabId: tab.id })
       }
+      // side panel is not supported
+      return undefined
     },
   },
   closeAllChats: {
     label: 'Close All Chats In This Page',
     action: async (fromBackground) => {
       console.debug('action is from background', fromBackground)
-      Browser.tabs.query({ active: true, currentWindow: true }).then((tabs) => {
-        Browser.tabs.sendMessage(tabs[0].id, {
+
+      try {
+        const tabs = await Browser.tabs.query({ active: true, currentWindow: true })
+        const currentTab = tabs && tabs[0]
+        if (currentTab?.id == null) return
+
+        await Browser.tabs.sendMessage(currentTab.id, {
           type: 'CLOSE_CHATS',
           data: {},
         })
-      })
+      } catch (error) {
+        console.error('failed to close all chats', error)
+      }
     },
   },
 }
